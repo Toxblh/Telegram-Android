@@ -1053,6 +1053,9 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                 if (PipInstance == PhotoViewer.this) {
                     return;
                 }
+                if (videoPlayerSeekbar != null && videoPlayerSeekbar.isDragging()) {
+                    return;
+                }
                 toggleActionBar(false, true);
             }
         }
@@ -3631,6 +3634,10 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                 return false;
             }
             if (videoPlayerSeekbar.onTouch(event.getAction(), event.getX() - dp(2), event.getY())) {
+                if (event.getAction() == MotionEvent.ACTION_CANCEL) {
+                    showVideoSeekPreviewPosition(false);
+                    needShowOnReady = false;
+                }
                 getParent().requestDisallowInterceptTouchEvent(true);
                 videoPlayerSeekbarView.invalidate();
                 return true;
