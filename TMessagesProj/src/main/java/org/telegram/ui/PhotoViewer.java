@@ -10861,6 +10861,8 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             return;
         }
         for (int b = 0; b < 3; b++) {
+            // the transparent button of the next video lies over the current item and must not catch taps
+            fullscreenButton[b].setClickable(b == 0);
             int index = currentIndex;
             if (b == 1) {
                 index += 1;
