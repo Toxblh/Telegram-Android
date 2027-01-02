@@ -1487,7 +1487,8 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             return photoViewerWebView.getCurrentPosition();
         } else {
             if (videoPlayer == null) {
-                return 0;
+                final AnimatedFileDrawable animation = isSeekableGif() ? centerImage.getAnimation() : null;
+                return animation != null ? animation.getCurrentProgressMs() : 0;
             }
             return videoPlayer.getCurrentPosition();
         }
@@ -1498,7 +1499,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             return photoViewerWebView.getVideoDuration();
         } else {
             if (videoPlayer == null) {
-                return 0;
+                return isSeekableGif() ? (long) (currentMessageObject.getDuration() * 1000) : 0;
             }
             return videoPlayer.getDuration();
         }
@@ -1509,8 +1510,24 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             photoViewerWebView.seekTo(position);
         } else if (videoPlayer != null) {
             videoPlayer.seekTo(position);
+        } else if (isSeekableGif()) {
+            final AnimatedFileDrawable animation = centerImage.getAnimation();
+            if (animation != null) {
+                animation.seekTo(position, true);
+            }
         }
         updateVideoPlayerTime();
+    }
+
+    /**
+     * A long GIF is played as an animated image, without a video player: it gets the seek bar of videos.
+     */
+    private boolean isSeekableGif() {
+        return videoPlayer == null && photoViewerWebView == null && !imagesArr.isEmpty() && isSeekableGif(currentMessageObject);
+    }
+
+    private boolean isSeekableGif(MessageObject messageObject) {
+        return messageObject != null && messageObject.isGif() && messageObject.getDuration() >= 10;
     }
 
     private boolean isVideoPlaying() {
@@ -1524,7 +1541,8 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
     private Runnable updateProgressRunnable = new Runnable() {
         @Override
         public void run() {
-            if (videoPlayer != null || photoViewerWebView != null && photoViewerWebView.isControllable()) {
+            final boolean seekableGif = isSeekableGif();
+            if (videoPlayer != null || photoViewerWebView != null && photoViewerWebView.isControllable() || seekableGif) {
                 if (isCurrentVideo) {
                     if (!videoTimelineView.isDragging()) {
                         float progress = getCurrentVideoPosition() / (float) getVideoDuration();
@@ -1634,7 +1652,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             if (firstFrameView != null) {
                 firstFrameView.updateAlpha();
             }
-            if (isPlaying) {
+            if (isPlaying || seekableGif) {
                 AndroidUtilities.runOnUIThread(updateProgressRunnable, 17);
             }
         }
@@ -9679,7 +9697,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
         final VideoPlayerSeekBar.SeekBarDelegate seekBarDelegate = new VideoPlayerSeekBar.SeekBarDelegate() {
             @Override
             public void onSeekBarDrag(float progress) {
-                if (videoPlayer != null || photoViewerWebView != null && photoViewerWebView.isControllable()) {
+                if (videoPlayer != null || photoViewerWebView != null && photoViewerWebView.isControllable() || isSeekableGif()) {
                     if (!inPreview && videoTimelineViewContainer.getVisibility() == View.VISIBLE) {
                         progress = videoTimelineView.getLeftProgress() + (videoTimelineView.getRightProgress() - videoTimelineView.getLeftProgress()) * progress;
                     }
@@ -10093,6 +10111,13 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             }
             current /= 1000;
             total /= 1000;
+            videoPlayerCurrentTime[0] = (int) (current / 60);
+            videoPlayerCurrentTime[1] = (int) (current % 60);
+            videoPlayerTotalTime[0] = (int) (total / 60);
+            videoPlayerTotalTime[1] = (int) (total % 60);
+        } else if (isSeekableGif()) {
+            final long current = getCurrentVideoPosition() / 1000;
+            final long total = getVideoDuration() / 1000;
             videoPlayerCurrentTime[0] = (int) (current / 60);
             videoPlayerCurrentTime[1] = (int) (current % 60);
             videoPlayerTotalTime[0] = (int) (total / 60);
@@ -11096,10 +11121,8 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
         if (videoSurfaceView != null) {
             videoSurfaceView = null;
         }
-        if (isPlaying) {
-            isPlaying = false;
-            AndroidUtilities.cancelRunOnUIThread(updateProgressRunnable);
-        }
+        isPlaying = false;
+        AndroidUtilities.cancelRunOnUIThread(updateProgressRunnable);
         if (!onClose && !inPreview && !requestingPreview) {
             setVideoPlayerControlVisible(false, true);
         }
@@ -14706,7 +14729,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
 
             boolean isInvoice = newMessageObject.isInvoice();
             boolean noforwards = MessagesController.getInstance(currentAccount).isPeerNoForwards(newMessageObject.getDialogId()) || (newMessageObject.messageOwner != null && newMessageObject.messageOwner.noforwards) || newMessageObject.hasRevealedExtendedMedia();
-            if (isVideo && !isLivePhoto) {
+            if (isVideo && !isLivePhoto || isSeekableGif(newMessageObject)) {
                 bottomLayout.setVisibility(View.VISIBLE);
                 bottomLayout.setTag(1);
             } else {
@@ -16108,6 +16131,17 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
 
         centerImageIsVideo = isVideo;
         centerImageIsLivePhoto = isLivePhoto;
+        if (isSeekableGif()) {
+            shouldSavePositionForCurrentVideo = null;
+            seekToProgressPending = 0;
+            playerLooping = false;
+            isStreaming = false;
+            videoPlayerSeekbar.clearTimestamps();
+            videoPlayerControlFrameLayout.setSeekBarTransitionEnabled(false);
+            setVideoPlayerControlVisible(true, true);
+            AndroidUtilities.cancelRunOnUIThread(updateProgressRunnable);
+            AndroidUtilities.runOnUIThread(updateProgressRunnable);
+        }
 
         if (prevIndex == -1 || force) {
             setImages();
@@ -18957,6 +18991,10 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                 videoPlayer.setLooping(true);
             }
         }
+        if (isSeekableGif()) {
+            AndroidUtilities.cancelRunOnUIThread(updateProgressRunnable);
+            AndroidUtilities.runOnUIThread(updateProgressRunnable);
+        }
         if (photoPaintView != null) {
             photoPaintView.onResume();
         }
@@ -18993,6 +19031,9 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
         }
         if (videoPlayer != null ? isPlaying : photoViewerWebView != null && photoViewerWebView.isControllable() && photoViewerWebView.isPlaying()) {
             pauseVideoOrWeb();
+        }
+        if (isSeekableGif()) {
+            AndroidUtilities.cancelRunOnUIThread(updateProgressRunnable);
         }
     }
 
