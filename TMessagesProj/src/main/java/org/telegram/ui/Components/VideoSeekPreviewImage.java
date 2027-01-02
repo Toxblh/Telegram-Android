@@ -91,6 +91,8 @@ public class VideoSeekPreviewImage extends View implements NotificationCenter.No
 
     private TLRPC.Document downloadingStoryboardMapDocument;
     private String downloadingStoryBoardMapFilename;
+    private MessageObject storyBoardOnlyMessageObject;
+    private long failedStoryBoardMapDocId;
 
     public interface VideoSeekPreviewImageDelegate {
         void onReady();
@@ -107,6 +109,7 @@ public class VideoSeekPreviewImage extends View implements NotificationCenter.No
         delegate = videoSeekPreviewImageDelegate;
         storyBoardsReceiver = new ImageReceiver();
         storyBoardsReceiver.setParentView(this);
+        storyBoardsReceiver.setFileLoadingPriority(FileLoader.PRIORITY_HIGH);
 
         storyBoardsReceiver.setDelegate((imageReceiver, set, thumb, memCache) -> {
             if (set) {
@@ -229,12 +232,17 @@ public class VideoSeekPreviewImage extends View implements NotificationCenter.No
             if (pictureDocument != null) {
                 usingStoryboard = true;
                 lastPosition = progress * duration / 1000.0;
+                storyBoardsReceiver.setCurrentAccount(messageObject.currentAccount);
                 storyBoardsReceiver.setImage(ImageLocation.getForDocument(pictureDocument), null, null, null, messageObject, 0);
             } else {
                 storyBoardsReceiver.setImageBitmap((Drawable) null);
             }
         } else {
             storyBoardsReceiver.setImageBitmap((Drawable) null);
+        }
+        if (usingStoryboard && !isStoryBoardOnly() && !storyBoardsReceiver.hasImageLoaded()) {
+            // the picture is not loaded yet, but the frame can be taken from the video file
+            usingStoryboard = false;
         }
         drawStoryBoard = usingStoryboard;
 
@@ -255,10 +263,15 @@ public class VideoSeekPreviewImage extends View implements NotificationCenter.No
             Utilities.globalQueue.cancelRunnable(progressRunnable);
         }
         if (usingStoryboard) return;
+        if (isStoryBoardOnly()) {
+            pendingProgress = progress;
+            return;
+        }
         AnimatedFileDrawable file = fileDrawable;
         if (file != null) {
             file.resetStream(false);
         }
+        final Uri frameUri = videoUri;
         Utilities.globalQueue.postRunnable(progressRunnable = () -> {
             if (fileDrawable == null) {
                 pendingProgress = progress;
@@ -296,6 +309,9 @@ public class VideoSeekPreviewImage extends View implements NotificationCenter.No
             }
             Bitmap bitmapFinal = bitmap;
             AndroidUtilities.runOnUIThread(() -> {
+                if (frameUri != videoUri) {
+                    return;
+                }
                 if (bitmapFinal != null) {
                     if (bitmapToDraw != null) {
                         if (bitmapToRecycle != null) {
@@ -337,6 +353,10 @@ public class VideoSeekPreviewImage extends View implements NotificationCenter.No
     private static final boolean FORCE_STORYBOARD_EVEN_ON_CACHED = true;
     public void open(MessageObject messageObject, VideoPlayer videoPlayer) {
         if (videoPlayer == null) return;
+        if (isStoryBoardOnly() && openStoryBoardOnly(messageObject)) {
+            // keeps the storyboard when the video gets downloaded, reopening would hide the preview under the finger
+            return;
+        }
         final boolean isCached;
         if (videoPlayer.getQualitiesCount() > 0) {
             VideoPlayer.VideoUri suitableUri = null;
@@ -355,6 +375,9 @@ public class VideoSeekPreviewImage extends View implements NotificationCenter.No
                 }
             }
             if (suitableUri != null && !suitableUri.isCached()) {
+                if (openStoryBoardOnly(messageObject)) {
+                    return;
+                }
                 // TODO
                 close();
                 return;
@@ -364,6 +387,9 @@ public class VideoSeekPreviewImage extends View implements NotificationCenter.No
         } else {
             final Uri uri = videoPlayer.getCurrentUri();
             isCached = uri != null && "file".equalsIgnoreCase(uri.getScheme());
+            if (uri != null && !isCached && openStoryBoardOnly(messageObject)) {
+                return;
+            }
             open(messageObject, uri);
         }
 
@@ -395,6 +421,59 @@ public class VideoSeekPreviewImage extends View implements NotificationCenter.No
         }
     }
 
+    /**
+     * The video is not downloaded yet: takes preview frames only from the storyboard picture prepared
+     * by the server, without opening the video itself.
+     */
+    private boolean openStoryBoardOnly(MessageObject messageObject) {
+        final TLRPC.Document storyboardMapDocument = findDocumentByMimeType(messageObject, "application/x-tgstoryboardmap");
+        if (storyboardMapDocument == null || storyboardMapDocument.id == failedStoryBoardMapDocId) {
+            return false;
+        }
+        if (isStoryBoardOnly() && storyBoardMapDocId == storyboardMapDocument.id) {
+            return true;
+        }
+        close();
+        duration = (long) (messageObject.getDuration() * 1000);
+        storyBoardMapDocId = storyboardMapDocument.id;
+        storyBoardOnlyMessageObject = messageObject;
+        final File file = FileLoader.getInstance(messageObject.currentAccount).getPathToAttach(storyboardMapDocument);
+        if (file != null && file.exists()) {
+            parseStoryBoardMap(file);
+            onStoryBoardMapLoaded();
+        } else {
+            downloadingStoryBoardMapFilename = FileLoader.getAttachFileName(storyboardMapDocument);
+            downloadingStoryboardMapDocument = storyboardMapDocument;
+            listen(messageObject.currentAccount);
+            FileLoader.getInstance(messageObject.currentAccount).loadFile(storyboardMapDocument, messageObject, FileLoader.PRIORITY_HIGH, 0);
+        }
+        return true;
+    }
+
+    private boolean isStoryBoardOnly() {
+        return storyBoardMapDocId != 0 && videoUri == null;
+    }
+
+    private void onStoryBoardMapLoaded() {
+        if (!isStoryBoardOnly()) {
+            return;
+        }
+        final MessageObject messageObject = storyBoardOnlyMessageObject;
+        if (messageObject == null || storyBoardMap == null || storyBoardMap.isEmpty() || storyBoardFrameWidth <= 0 || storyBoardFrameHeight <= 0 || findDocumentById(messageObject, storyBoardPictureDocId) == null) {
+            // next open() call will fall back to reading frames from the video
+            failedStoryBoardMapDocId = storyBoardMapDocId;
+            close();
+            return;
+        }
+        open = true;
+        ready = true;
+        currentPixel = -1;
+        // starts loading the picture right away, so that it is ready before the user starts seeking
+        setProgress(messageObject, pendingProgress, pixelWidth);
+        pendingProgress = 0.0f;
+        delegate.onReady();
+    }
+
     private int listeningCurrentAccount = -1;
     private void listen(int account) {
         if (listeningCurrentAccount == account) return;
@@ -420,6 +499,7 @@ public class VideoSeekPreviewImage extends View implements NotificationCenter.No
                 downloadingStoryBoardMapFilename = null;
                 downloadingStoryboardMapDocument = null;
                 listen(-1);
+                onStoryBoardMapLoaded();
             }
         } else if (id == NotificationCenter.fileLoadFailed) {
             final String location = (String) args[0];
@@ -427,6 +507,10 @@ public class VideoSeekPreviewImage extends View implements NotificationCenter.No
                 downloadingStoryBoardMapFilename = null;
                 downloadingStoryboardMapDocument = null;
                 listen(-1);
+                if (isStoryBoardOnly()) {
+                    // next open() call will try again
+                    close();
+                }
             }
         }
     }
@@ -507,12 +591,18 @@ public class VideoSeekPreviewImage extends View implements NotificationCenter.No
 
                 fileDrawable = new AnimatedFileDrawable(new File(path), true, document.size, FileLoader.PRIORITY_NORMAL, document, null, parentObject, 0, currentAccount, true, null);
             }
+            if (!qualityUri.uri.equals(videoUri)) {
+                return;
+            }
             duration = fileDrawable.getDurationMs();
             if (pendingProgress != 0.0f) {
                 setProgress(messageObject, pendingProgress, pixelWidth);
                 pendingProgress = 0.0f;
             }
             AndroidUtilities.runOnUIThread(() -> {
+                if (!qualityUri.uri.equals(videoUri)) {
+                    return;
+                }
                 open = true;
                 loadRunnable = null;
                 if (fileDrawable != null) {
@@ -560,12 +650,18 @@ public class VideoSeekPreviewImage extends View implements NotificationCenter.No
                 path = uri.getPath();
                 fileDrawable = new AnimatedFileDrawable(new File(path), true, 0, 0, null, null, null, 0, 0, true, null);
             }
+            if (!uri.equals(videoUri)) {
+                return;
+            }
             duration = fileDrawable.getDurationMs();
             if (pendingProgress != 0.0f) {
                 setProgress(messageObject, pendingProgress, pixelWidth);
                 pendingProgress = 0.0f;
             }
             AndroidUtilities.runOnUIThread(() -> {
+                if (!uri.equals(videoUri)) {
+                    return;
+                }
                 open = true;
                 loadRunnable = null;
                 if (fileDrawable != null) {
@@ -667,8 +763,8 @@ public class VideoSeekPreviewImage extends View implements NotificationCenter.No
         if (drawable != null) {
             drawable.resetStream(true);
         }
+        pendingProgress = 0.0f;
         Utilities.globalQueue.postRunnable(() -> {
-            pendingProgress = 0.0f;
             if (fileDrawable != null) {
                 fileDrawable.recycle();
                 fileDrawable = null;
@@ -689,6 +785,8 @@ public class VideoSeekPreviewImage extends View implements NotificationCenter.No
         videoUri = null;
         ready = false;
         open = false;
+        storyBoardOnlyMessageObject = null;
+        storyBoardsReceiver.setImageBitmap((Drawable) null);
 
         if (storyBoardMapDocId != 0) {
             storyBoardMapDocId = 0;
