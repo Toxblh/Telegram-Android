@@ -4891,9 +4891,9 @@ public class MediaDataController extends BaseController {
             try {
                 if (min_id == 0 && (messages.isEmpty() || topReached)) {
                     getMessagesStorage().doneHolesInMedia(uid, max_id, type, topicId);
-                    if (messages.isEmpty()) {
-                        return;
-                    }
+                }
+                if (messages.isEmpty()) {
+                    return;
                 }
                 getMessagesStorage().getDatabase().beginTransaction();
                 SQLitePreparedStatement state2;
