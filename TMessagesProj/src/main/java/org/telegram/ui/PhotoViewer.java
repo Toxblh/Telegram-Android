@@ -1917,6 +1917,10 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
         private int index;
         private ArrayList<MessageObject> messages;
         private PhotoViewerProvider provider;
+        private final boolean aroundMessage = loadingAroundMessage;
+        private final int savedStartOffset = startOffset;
+        private final int savedNewerFromId = newerFromId;
+        private final int[] savedOlderFromIds = olderFromIds.clone();
 
         public SavedState(int index, ArrayList<MessageObject> messages, PhotoViewerProvider provider) {
             this.messages = messages;
@@ -1939,6 +1943,14 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             containerView.setAlpha(1.0f);
 
             onPhotoShow(null, null, null, null, messages, null, null, index, provider.getPlaceForPhoto(messages.get(index), null, index, true, false));
+            if (aroundMessage) {
+                loadingAroundMessage = true;
+                startOffset = savedStartOffset;
+                newerFromId = savedNewerFromId;
+                olderFromIds[0] = savedOlderFromIds[0];
+                olderFromIds[1] = savedOlderFromIds[1];
+                setIsAboutToSwitchToIndex(currentIndex, true, false);
+            }
         }
     }
 
@@ -2018,6 +2030,12 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
     private boolean isFirstLoading;
     private boolean needSearchImageInArr;
     private boolean loadingMoreImages;
+    private boolean loadingAroundMessage;
+    private boolean loadingNewerImages;
+    private boolean newestReached;
+    private int newerFromId;
+    private int newerLoadedCount;
+    private final int[] olderFromIds = new int[2];
     private boolean[] endReached = new boolean[]{false, true};
     private boolean startReached = false;
     private boolean opennedFromMedia;
@@ -4435,6 +4453,10 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             long uid = (Long) args[0];
             int guid = (Integer) args[3];
             if ((uid == currentDialogId || uid == mergeDialogId) && guid == classGuid) {
+                if (loadingAroundMessage) {
+                    onLoadedAroundMessage(uid == currentDialogId ? 0 : 1, (ArrayList<MessageObject>) args[2], (Boolean) args[5], (Boolean) args[6]);
+                    return;
+                }
                 loadingMoreImages = false;
                 int loadIndex = uid == currentDialogId ? 0 : 1;
                 ArrayList<MessageObject> arr = (ArrayList<MessageObject>) args[2];
@@ -4675,6 +4697,113 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                     }
                 }
             }
+        }
+    }
+
+    private boolean canLoadAroundMessage() {
+        return !opennedFromMedia && currentFilterTag == null && imagesArr.size() == 1 && currentMessageObject != null &&
+            currentMessageObject.getId() > 0 && currentMessageObject.getDialogId() == currentDialogId && !DialogObject.isEncryptedDialog(currentDialogId);
+    }
+
+    /**
+     * Loads media next to the opened message, instead of going through all media
+     * from the newest one until the opened message is found.
+     */
+    private void startLoadingAroundMessage() {
+        final int messageId = currentMessageObject.getId();
+        needSearchImageInArr = false;
+        loadingAroundMessage = true;
+        startOffset = -1;
+        newerFromId = messageId;
+        newerLoadedCount = 0;
+        olderFromIds[0] = messageId;
+        olderFromIds[1] = 0;
+        loadMoreAroundMessage(currentIndex);
+        final int guid = classGuid;
+        MediaDataController.getInstance(currentAccount).loadNewerMediaCount(currentDialogId, messageId, sharedMediaType, topicId, classGuid, count -> {
+            if (guid != classGuid || !loadingAroundMessage || currentMessageObject == null || count < 0) {
+                return;
+            }
+            startOffset = Math.max(0, count - newerLoadedCount);
+            if (!imagesArr.isEmpty()) {
+                setIsAboutToSwitchToIndex(switchingToIndex, true, true);
+            }
+        });
+    }
+
+    private void loadMoreAroundMessage(int index) {
+        // loads ahead early enough, so that fast swiping doesn't reach the end of the loaded media
+        if (!loadingMoreImages && index < 40 && !(endReached[0] && endReached[1])) {
+            loadingMoreImages = true;
+            final int loadIndex = endReached[0] ? 1 : 0;
+            MediaDataController.getInstance(currentAccount).loadMedia(loadIndex == 0 ? currentDialogId : mergeDialogId, 80, olderFromIds[loadIndex], 0, sharedMediaType, topicId, 1, classGuid, 0, null, null);
+        }
+        if (!loadingNewerImages && !newestReached && index >= imagesArr.size() - 40) {
+            loadingNewerImages = true;
+            MediaDataController.getInstance(currentAccount).loadMedia(currentDialogId, 80, 0, newerFromId, sharedMediaType, topicId, 1, classGuid, 0, null, null);
+        }
+    }
+
+    private void onLoadedAroundMessage(int loadIndex, ArrayList<MessageObject> arr, boolean reachedEnd, boolean newer) {
+        // arr is sorted from newer to older messages
+        int addedBefore = 0;
+        int addedAfter = 0;
+        if (newer) {
+            loadingNewerImages = false;
+            final int fromId = newerFromId;
+            for (int a = arr.size() - 1; a >= 0; a--) {
+                final MessageObject message = arr.get(a);
+                if (message.getId() <= fromId) {
+                    continue;
+                }
+                newerFromId = Math.max(newerFromId, message.getId());
+                if (message.isHiddenSensitive() || imagesByIds[loadIndex].indexOfKey(message.getId()) >= 0) {
+                    continue;
+                }
+                newerLoadedCount++;
+                if (startOffset > 0) {
+                    startOffset--;
+                }
+                imagesArr.add(message);
+                imagesByIds[loadIndex].put(message.getId(), message);
+                addedAfter++;
+            }
+            if (reachedEnd || newerFromId == fromId) {
+                newestReached = true;
+                if (startOffset < 0) {
+                    startOffset = 0;
+                }
+            }
+        } else {
+            loadingMoreImages = false;
+            final int fromId = olderFromIds[loadIndex];
+            for (int a = 0; a < arr.size(); a++) {
+                final MessageObject message = arr.get(a);
+                if (fromId != 0 && message.getId() >= fromId) {
+                    continue;
+                }
+                olderFromIds[loadIndex] = olderFromIds[loadIndex] == 0 ? message.getId() : Math.min(olderFromIds[loadIndex], message.getId());
+                if (message.isHiddenSensitive() || imagesByIds[loadIndex].indexOfKey(message.getId()) >= 0) {
+                    continue;
+                }
+                imagesArr.add(0, message);
+                imagesByIds[loadIndex].put(message.getId(), message);
+                addedBefore++;
+            }
+            if (reachedEnd || olderFromIds[loadIndex] == fromId) {
+                endReached[loadIndex] = true;
+            }
+        }
+        if (currentIndex < 0) {
+            return;
+        }
+        if (addedBefore != 0 || addedAfter != 0) {
+            final int index = currentIndex + addedBefore;
+            currentIndex = -1;
+            setImageIndex(index);
+        } else {
+            // updates the counter and continues loading if nothing suitable was received
+            setIsAboutToSwitchToIndex(switchingToIndex, true, true);
         }
     }
 
@@ -14058,6 +14187,10 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
         isFirstLoading = true;
         needSearchImageInArr = false;
         loadingMoreImages = false;
+        loadingAroundMessage = false;
+        loadingNewerImages = false;
+        newestReached = false;
+        startOffset = 0;
         endReached[0] = false;
         endReached[1] = mergeDialogId == 0;
         opennedFromMedia = false;
@@ -14579,6 +14712,11 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                     if (mergeDialogId != 0) {
                         MediaDataController.getInstance(currentAccount).getMediaCount(mergeDialogId, topicId, sharedMediaType, classGuid, true);
                     }
+                    if (needSearchImageInArr && isFirstLoading && canLoadAroundMessage()) {
+                        // the count is needed only for the counter, don't wait for it
+                        isFirstLoading = false;
+                        startLoadingAroundMessage();
+                    }
                 }
             } else if (avatarsDialogId != 0 && placeProvider.canLoadMoreAvatars()) {
                 dialogPhotos = MessagesController.getInstance(currentAccount).getDialogPhotos(avatarsDialogId);
@@ -14842,6 +14980,9 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                 }
                 allowShare = !noforwards;
             }
+            if (loadingAroundMessage) {
+                loadMoreAroundMessage(switchingToIndex);
+            }
             if (newMessageObject.isSponsored()) {
                 if (countView != null) {
                     countView.updateShow(false, animated);
@@ -14855,8 +14996,14 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                     countView.updateShow(true, animated);
                     countView.set(1 + switchingToIndex, imagesArr.size());
                 }
-            } else if (totalImagesCount + totalImagesCountMerge != 0 && !needSearchImageInArr) {
-                if (opennedFromMedia) {
+            } else if (totalImagesCount + totalImagesCountMerge != 0 && !needSearchImageInArr && !(loadingAroundMessage && startOffset < 0)) {
+                if (loadingAroundMessage) {
+                    if (countView != null) {
+                        final int totalCount = totalImagesCount + totalImagesCountMerge;
+                        countView.updateShow(true, animated);
+                        countView.set(Math.max(1, totalCount - startOffset - imagesArr.size() + switchingToIndex + 1), totalCount);
+                    }
+                } else if (opennedFromMedia) {
                     if (startOffset + imagesArr.size() < totalImagesCount + totalImagesCountMerge && !loadingMoreImages && switchingToIndex > imagesArr.size() - 5) {
                         int loadFromMaxId = imagesArr.isEmpty() ? 0 : imagesArr.get(imagesArr.size() - 1).getId();
                         int loadIndex = 0;

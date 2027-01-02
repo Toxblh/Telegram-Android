@@ -4236,6 +4236,57 @@ public class MediaDataController extends BaseController {
         }
     }
 
+    /**
+     * Requests how many media of the given type in the dialog are newer than the given message.
+     * The callback is called on the UI thread, with -1 if the server doesn't return the position.
+     */
+    public void loadNewerMediaCount(long dialogId, int messageId, int type, long topicId, int classGuid, MessagesStorage.IntCallback callback) {
+        TLMethod_messages_search req = new TLMethod_messages_search();
+        if (type == MEDIA_PHOTOVIDEO) {
+            req.filter = new TLGen_MessagesFilter_inputMessagesFilterPhotoVideo();
+        } else if (type == MEDIA_FILE) {
+            req.filter = new TLGen_MessagesFilter_inputMessagesFilterDocument();
+        } else if (type == MEDIA_GIF) {
+            req.filter = new TLGen_MessagesFilter_inputMessagesFilterGif();
+        } else {
+            return;
+        }
+        req.q = "";
+        req.offset_id = messageId;
+        req.add_offset = -1;
+        req.limit = 1;
+        req.peer = getMessagesController().getInputPeer(dialogId);
+        if (topicId != 0) {
+            if (dialogId == getUserConfig().getClientUserId()) {
+                req.saved_peer_id = getMessagesController().getInputPeer(topicId);
+                req.flags |= 4;
+            } else {
+                req.top_msg_id = (int) topicId;
+                req.flags |= 2;
+            }
+        }
+        if (req.peer == null) {
+            return;
+        }
+        int reqId = getConnectionsManager().sendRequest(req, (response, error) -> {
+            int count = -1;
+            if (response instanceof TLGen_messages_Messages) {
+                TLGen_messages_Messages res = (TLGen_messages_Messages) response;
+                if (res.messages.size() == 1 && res.messages.get(0).id == messageId) {
+                    if (res instanceof TLGen_messages_Messages_messages) {
+                        count = 0;
+                    } else if (res.offset_id_offset > 0) {
+                        // position is counted from the newest message, starting from 1
+                        count = res.offset_id_offset - 1;
+                    }
+                }
+            }
+            int finalCount = count;
+            AndroidUtilities.runOnUIThread(() -> callback.run(finalCount));
+        });
+        getConnectionsManager().bindRequestToGuid(reqId, classGuid);
+    }
+
     public void getMediaCounts(long dialogId, long topicId, int classGuid) {
         getMessagesStorage().getStorageQueue().postRunnable(() -> {
             try {
