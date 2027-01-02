@@ -4236,6 +4236,57 @@ public class MediaDataController extends BaseController {
         }
     }
 
+    /**
+     * Requests how many media of the given type in the dialog are newer than the given message.
+     * The callback is called on the UI thread, with -1 if the server doesn't return the position.
+     */
+    public void loadNewerMediaCount(long dialogId, int messageId, int type, long topicId, int classGuid, MessagesStorage.IntCallback callback) {
+        TLMethod_messages_search req = new TLMethod_messages_search();
+        if (type == MEDIA_PHOTOVIDEO) {
+            req.filter = new TLGen_MessagesFilter_inputMessagesFilterPhotoVideo();
+        } else if (type == MEDIA_FILE) {
+            req.filter = new TLGen_MessagesFilter_inputMessagesFilterDocument();
+        } else if (type == MEDIA_GIF) {
+            req.filter = new TLGen_MessagesFilter_inputMessagesFilterGif();
+        } else {
+            return;
+        }
+        req.q = "";
+        req.offset_id = messageId;
+        req.add_offset = -1;
+        req.limit = 1;
+        req.peer = getMessagesController().getInputPeer(dialogId);
+        if (topicId != 0) {
+            if (dialogId == getUserConfig().getClientUserId()) {
+                req.saved_peer_id = getMessagesController().getInputPeer(topicId);
+                req.flags |= 4;
+            } else {
+                req.top_msg_id = (int) topicId;
+                req.flags |= 2;
+            }
+        }
+        if (req.peer == null) {
+            return;
+        }
+        int reqId = getConnectionsManager().sendRequest(req, (response, error) -> {
+            int count = -1;
+            if (response instanceof TLGen_messages_Messages) {
+                TLGen_messages_Messages res = (TLGen_messages_Messages) response;
+                if (res.messages.size() == 1 && res.messages.get(0).id == messageId) {
+                    if (res instanceof TLGen_messages_Messages_messages) {
+                        count = 0;
+                    } else if (res.offset_id_offset > 0) {
+                        // position is counted from the newest message, starting from 1
+                        count = res.offset_id_offset - 1;
+                    }
+                }
+            }
+            int finalCount = count;
+            AndroidUtilities.runOnUIThread(() -> callback.run(finalCount));
+        });
+        getConnectionsManager().bindRequestToGuid(reqId, classGuid);
+    }
+
     public void getMediaCounts(long dialogId, long topicId, int classGuid) {
         getMessagesStorage().getStorageQueue().postRunnable(() -> {
             try {
@@ -4725,9 +4776,9 @@ public class MediaDataController extends BaseController {
                         } else if (min_id != 0) {
                             int startHole = 0;
                             if (topicId != 0) {
-                                cursor = database.queryFinalized(String.format(Locale.US, "SELECT start, end FROM media_holes_topics WHERE uid = %d AND topic_id = %d AND type = %d AND end >= %d ORDER BY end ASC LIMIT 1", uid, topicId, type, min_id));
+                                cursor = database.queryFinalized(String.format(Locale.US, "SELECT start, end FROM media_holes_topics WHERE uid = %d AND topic_id = %d AND type = %d AND end > %d ORDER BY end ASC LIMIT 1", uid, topicId, type, min_id));
                             } else {
-                                cursor = database.queryFinalized(String.format(Locale.US, "SELECT start, end FROM media_holes_v2 WHERE uid = %d AND type = %d AND end >= %d ORDER BY end ASC LIMIT 1", uid, type, min_id));
+                                cursor = database.queryFinalized(String.format(Locale.US, "SELECT start, end FROM media_holes_v2 WHERE uid = %d AND type = %d AND end > %d ORDER BY end ASC LIMIT 1", uid, type, min_id));
                             }
                             if (cursor.next()) {
                                 startHole = cursor.intValue(0);
@@ -4736,14 +4787,14 @@ public class MediaDataController extends BaseController {
                             cursor.dispose();
                             reverseMessages = true;
                             if (topicId != 0) {
-                                if (startHole > 1) {
+                                if (holeMessageId != 0) {
                                     cursor = database.queryFinalized(String.format(Locale.US, "SELECT m.data, m.mid FROM media_topics m %s WHERE %s m.uid = %d AND m.topic_id = %d AND +m.mid > 0 AND +m.mid >= %d AND +m.mid <= %d AND m.type = %d ORDER BY m.date ASC, m.mid ASC LIMIT %d", beforeWhere, afterWhere, uid, topicId, min_id, startHole, type, countToLoad));
                                 } else {
                                     isEnd = true;
                                     cursor = database.queryFinalized(String.format(Locale.US, "SELECT m.data, m.mid FROM media_topics m %s WHERE %s m.uid = %d AND m.topic_id = %d AND +m.mid > 0 AND +m.mid >= %d AND m.type = %d ORDER BY m.date ASC, m.mid ASC LIMIT %d", beforeWhere, afterWhere, uid, topicId, min_id, type, countToLoad));
                                 }
                             } else {
-                                if (startHole > 1) {
+                                if (holeMessageId != 0) {
                                     cursor = database.queryFinalized(String.format(Locale.US, "SELECT m.data, m.mid FROM media_v4 m %s WHERE %s m.uid = %d AND +m.mid > 0 AND +m.mid >= %d AND +m.mid <= %d AND m.type = %d ORDER BY m.date ASC, m.mid ASC LIMIT %d", beforeWhere, afterWhere, uid, min_id, startHole, type, countToLoad));
                                 } else {
                                     isEnd = true;
@@ -4891,9 +4942,9 @@ public class MediaDataController extends BaseController {
             try {
                 if (min_id == 0 && (messages.isEmpty() || topReached)) {
                     getMessagesStorage().doneHolesInMedia(uid, max_id, type, topicId);
-                    if (messages.isEmpty()) {
-                        return;
-                    }
+                }
+                if (messages.isEmpty()) {
+                    return;
                 }
                 getMessagesStorage().getDatabase().beginTransaction();
                 SQLitePreparedStatement state2;
