@@ -18079,9 +18079,6 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                     pickerViewSendButton.setAlpha(0f);
                     pickerViewSendButton.animate().alpha(1).translationY(0).setDuration(150).setInterpolator(CubicBezierInterpolator.DEFAULT).start();
 
-                    videoPreviewFrame.setTranslationY(dp(32));
-                    videoPreviewFrame.animate().alpha(1).translationY(0).setDuration(150).setInterpolator(CubicBezierInterpolator.DEFAULT).start();
-
                     containerView.setAlpha(0);
                     backgroundDrawable.setAlpha(0);
 
